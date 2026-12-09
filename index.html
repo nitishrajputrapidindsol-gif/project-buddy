@@ -17,9 +17,33 @@
         <span>Project Buddy</span>
       </div>
       <button class="btn btn-primary btn-block" id="newProjectBtn">+ New project</button>
-      <nav>
+      <nav class="sidebar-nav">
         <ul class="project-list" id="projectList"></ul>
       </nav>
+
+      <section class="account" aria-label="Sync">
+        <p class="muted small" id="syncOff">Sync isn't set up yet — your data is saved on this device only.</p>
+
+        <form id="signInForm" hidden>
+          <label class="small" for="signInEmail">Sign in to sync across devices</label>
+          <input type="email" id="signInEmail" placeholder="you@example.com" required autocomplete="email">
+          <button class="btn btn-block" type="submit" id="signInBtn">Email me a sign-in link</button>
+        </form>
+
+        <div id="signedIn" hidden>
+          <div class="who" id="userEmail"></div>
+          <div class="sync-row">
+            <span class="sync-dot" id="syncDot"></span>
+            <span class="small" id="syncLabel"></span>
+          </div>
+          <div class="account-actions">
+            <button class="btn btn-small" type="button" id="syncNowBtn">Sync now</button>
+            <button class="btn btn-small" type="button" id="signOutBtn">Sign out</button>
+          </div>
+        </div>
+
+        <p class="small" id="accountMsg" role="status" hidden></p>
+      </section>
     </aside>
 
     <main class="main">

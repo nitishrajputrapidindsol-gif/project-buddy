@@ -1,4 +1,7 @@
-// Project Buddy — projects and tasks, saved in the browser (localStorage).
+// Project Buddy — projects and tasks, saved in the browser (localStorage)
+// and synced across devices through Supabase when signed in (see sync.js).
+
+import { createSync } from './sync.js';
 
 const STORAGE_KEY = 'project-buddy:v1';
 const COLORS = ['#4f46e5', '#0891b2', '#16a34a', '#d97706', '#dc2626', '#db2777', '#7c3aed', '#475569'];
@@ -20,15 +23,37 @@ let selectedColor = COLORS[0];
 function load() {
   try {
     const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (data && Array.isArray(data.projects)) return data;
+    if (data && Array.isArray(data.projects)) return { deleted: {}, ...data };
   } catch { /* fall through to a fresh state */ }
-  return { projects: [], activeId: null };
+  return { projects: [], deleted: {}, activeId: null };
 }
 
-function save() {
+function saveLocal() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
   catch (e) { console.warn('Could not save', e); }
 }
+
+function save() {
+  saveLocal();
+  sync.changed();
+}
+
+// Mark a project as changed so the newest copy wins when devices sync.
+function touch(project) {
+  project.updatedAt = Date.now();
+}
+
+const sync = createSync({
+  getData: () => ({ projects: state.projects, deleted: state.deleted }),
+  applyData: (data) => {
+    state.projects = data.projects;
+    state.deleted = data.deleted;
+    if (!activeProject()) state.activeId = state.projects[0]?.id || null;
+    saveLocal();
+    render();
+  },
+  onStatus: renderAccount,
+});
 
 const activeProject = () => state.projects.find((p) => p.id === state.activeId) || null;
 
@@ -209,9 +234,13 @@ $('projectDialog').addEventListener('close', () => {
     color: selectedColor,
   };
   if (editingProjectId) {
-    Object.assign(state.projects.find((p) => p.id === editingProjectId), fields);
+    const project = state.projects.find((p) => p.id === editingProjectId);
+    if (!project) return;
+    Object.assign(project, fields);
+    touch(project);
   } else {
-    const project = { id: uid(), tasks: [], createdAt: Date.now(), ...fields };
+    const now = Date.now();
+    const project = { id: uid(), tasks: [], createdAt: now, updatedAt: now, ...fields };
     state.projects.push(project);
     state.activeId = project.id;
     filter = 'all';
@@ -228,6 +257,7 @@ function deleteProject() {
   const n = project.tasks.length;
   if (!confirm(`Delete "${project.name}"${n ? ` and its ${n} task${n === 1 ? '' : 's'}` : ''}? This can't be undone.`)) return;
   state.projects = state.projects.filter((p) => p.id !== project.id);
+  state.deleted[project.id] = Date.now();
   state.activeId = state.projects[0]?.id || null;
   save();
   render();
@@ -248,6 +278,7 @@ function addTask(e) {
     due: $('taskDue').value || null,
     createdAt: Date.now(),
   });
+  touch(project);
   $('taskTitle').value = '';
   $('taskDue').value = '';
   $('taskPriority').value = 'medium';
@@ -292,6 +323,7 @@ $('taskDialog').addEventListener('close', () => {
   } else {
     return;
   }
+  touch(project);
   save();
   render();
 });
@@ -312,6 +344,7 @@ $('taskList').addEventListener('click', (e) => {
   } else {
     return;
   }
+  touch(activeProject());
   save();
   render();
 });
@@ -358,5 +391,62 @@ $('editProjectBtn').addEventListener('click', () => openProjectDialog(activeProj
 $('deleteProjectBtn').addEventListener('click', deleteProject);
 $('addTaskForm').addEventListener('submit', addTask);
 
+// ---------- Account / sync ----------
+const SYNC_LABEL = {
+  synced: 'All changes synced',
+  syncing: 'Syncing…',
+  offline: 'Offline — will sync when back online',
+  error: 'Sync problem',
+};
+
+function showAccountMsg(text, isError = false) {
+  const el = $('accountMsg');
+  el.textContent = text || '';
+  el.hidden = !text;
+  el.classList.toggle('error', isError);
+}
+
+function renderAccount({ status, email, message }) {
+  $('syncOff').hidden = status !== 'off';
+  $('signInForm').hidden = status !== 'signed-out';
+  $('signedIn').hidden = status === 'off' || status === 'signed-out';
+  if (status === 'off') {
+    showAccountMsg('');
+    return;
+  }
+  if (email) $('userEmail').textContent = email;
+  if (SYNC_LABEL[status]) {
+    $('syncLabel').textContent = SYNC_LABEL[status];
+    $('syncDot').className = `sync-dot ${status}`;
+  }
+  if (status === 'error') showAccountMsg(message || 'Could not sync. Your changes are kept on this device.', true);
+  else if (message) showAccountMsg(message);
+  else if (status !== 'signed-out') showAccountMsg('');
+}
+
+$('signInForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = $('signInEmail').value.trim();
+  if (!email) return;
+  $('signInBtn').disabled = true;
+  showAccountMsg('Sending…');
+  try {
+    await sync.signIn(email);
+    showAccountMsg(`Check ${email} and open the sign-in link on this device.`);
+  } catch (err) {
+    showAccountMsg(err.message || 'Could not send the link.', true);
+  } finally {
+    $('signInBtn').disabled = false;
+  }
+});
+
+$('signOutBtn').addEventListener('click', async () => {
+  await sync.signOut();
+  showAccountMsg('Signed out. Your data stays on this device.');
+});
+
+$('syncNowBtn').addEventListener('click', () => sync.syncNow());
+
 if (!activeProject() && state.projects.length) state.activeId = state.projects[0].id;
 render();
+sync.init();
