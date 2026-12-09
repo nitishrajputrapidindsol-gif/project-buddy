@@ -1019,10 +1019,21 @@ async function* sse(res){
 async function apiError(res){
  let msg='';try{const j=await res.json();msg=(j.error&&(j.error.message||j.error))||j.message||'';if(Array.isArray(j)&&j[0]&&j[0].error)msg=j[0].error.message}catch(e){}
  const badKey=/api[ _]?key not valid|invalid api key|api_key_invalid|incorrect api key|invalid x-api-key|invalid_api_key/i.test(String(msg));
- const err=new Error(badKey||res.status===401||res.status===403?'The API key was refused. Copy it again from the provider\'s website (no spaces) and paste it in Settings, then tap Test connection.':res.status===429?'Rate limit or quota reached. Wait a minute, or check your plan.':res.status===404?'Model or address not found. Check the model name in Settings.'+(msg?' ('+msg+')':''):'Error '+res.status+(msg?': '+msg:''));
+ const err=new Error(badKey||res.status===401||res.status===403?'The API key was refused. Copy it again from the provider\'s website (no spaces) and paste it in Settings, then tap Test connection.':res.status===429?'Rate limit or quota reached. Wait a minute, or check your plan.':res.status===404?'Model or address not found. Check the model name in Settings.'+(msg?' ('+msg+')':''):BUSY.has(res.status)?'The AI service is busy right now (error '+res.status+'). I retried a few times'+(S.prov==='gemini'?' and tried other Gemini models':'')+'. Wait a minute and send again, or pick another provider'+(S.prov==='groq'?'':' (Groq is free)')+' in Settings.':'Error '+res.status+(msg?': '+msg:''));
  err.status=res.status;err.raw=String(msg);return err;
 }
 const MAXROUNDS=6;
+// Busy/overloaded servers (e.g. Gemini "high demand" 503): wait and retry; for Gemini, switch to another model after one retry.
+const BUSY=new Set([500,502,503,504,529]);
+async function fetchBusy(url,init,bodyFor,signal){
+ let model=modelOf();const alts=S.prov==='gemini'?(PROVIDERS.gemini.models||[]).filter(m=>m!==model):[];
+ for(let a=0;;a++){
+  const res=await fetch(url,{...init,signal,body:JSON.stringify(bodyFor(model))});
+  if(res.ok||!BUSY.has(res.status)||a>=3)return res;
+  if(a>=1&&alts.length)model=alts.shift();
+  await new Promise((ok,no)=>{const t=setTimeout(ok,[1500,3000,5000][a]);if(signal)signal.addEventListener('abort',()=>{clearTimeout(t);no(new DOMException('Aborted','AbortError'))},{once:true})});
+ }
+}
 // ---------- model discovery: survives retired models ----------
 const RETIRED={gemini:/^(models\/)?gemini-(1\.|2\.0|2\.5-(flash|pro)$)/,groq:/^(llama-3\.3-70b-versatile|meta-llama\/llama-4-scout-17b-16e-instruct|gemma2-9b-it|mixtral-8x7b-32768|llama3-(8|70)b-8192)$/};
 async function listModels(prov,key,url){prov=prov||S.prov;key=key===undefined?S.keys[prov]:key;url=(url||S.url[prov]||PROVIDERS[prov].url).replace(/\/+$/,'');
@@ -1044,8 +1055,8 @@ async function runAnthropic(msgs,signal,ui,useTools){
  const tools=useTools?activeTools().map(t=>({name:t.name,description:t.d,input_schema:{type:'object',properties:t.p,required:t.req}})):[];
  let all='';
  for(let round=0;round<MAXROUNDS;round++){
-  const body={model:modelOf(),max_tokens:64000,stream:true,system:systemPrompt(),messages:msgs,fallbacks:'default'};if(tools.length)body.tools=tools;
-  const res=await fetch(urlOf(),{method:'POST',signal,headers:{'content-type':'application/json','x-api-key':keyOf(),'anthropic-version':'2026-10-21','anthropic-dangerous-direct-browser-access':'true','anthropic-beta':'server-side-fallback-2026-07-01'},body:JSON.stringify(body)});
+  const bodyFor=m=>{const b={model:m,max_tokens:64000,stream:true,system:systemPrompt(),messages:msgs,fallbacks:'default'};if(tools.length)b.tools=tools;return b};
+  const res=await fetchBusy(urlOf(),{method:'POST',headers:{'content-type':'application/json','x-api-key':keyOf(),'anthropic-version':'2026-10-21','anthropic-dangerous-direct-browser-access':'true','anthropic-beta':'server-side-fallback-2026-07-01'}},bodyFor,signal);
   if(!res.ok)throw await apiError(res);
   const blocks=[];let stop='';const base=all;
   for await(const d of sse(res)){let e;try{e=JSON.parse(d)}catch(x){continue}
@@ -1076,8 +1087,8 @@ async function runOpenAI(msgs,signal,ui,useTools){
  const h={'content-type':'application/json'};if(keyOf())h.authorization='Bearer '+keyOf();
  let conv=[{role:'system',content:systemPrompt()},...msgs];let all='';
  for(let round=0;round<MAXROUNDS;round++){
-  const body={model:modelOf(),stream:true,messages:conv};if(tools.length)body.tools=tools;
-  const res=await fetch(urlOf()+'/chat/completions',{method:'POST',signal,headers:h,body:JSON.stringify(body)});
+  const bodyFor=m=>{const b={model:m,stream:true,messages:conv};if(tools.length)b.tools=tools;return b};
+  const res=await fetchBusy(urlOf()+'/chat/completions',{method:'POST',headers:h},bodyFor,signal);
   if(!res.ok)throw await apiError(res);
   let text='',stop='';const calls=[];const base=all;
   for await(const d of sse(res)){if(d==='[DONE]')break;let e;try{e=JSON.parse(d)}catch(x){continue}
