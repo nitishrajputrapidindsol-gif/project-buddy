@@ -6,7 +6,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; media-src blob: data:; connect-src https: http://localhost:* http://127.0.0.1:*; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'">
 <meta name="referrer" content="no-referrer">
 <script>/* Anti-clickjacking: refuse to run inside another site's frame (hosts like GitHub Pages can't send frame-ancestors/X-Frame-Options). */
-if(window.top!==window.self){document.documentElement.style.display='none';try{window.top.location=window.self.location.href}catch(e){}}</script>
+if(window.top!==window.self){document.documentElement.style.display='none';try{window.top.location=window.self.location.href}catch(e){}}
+/* The official home is Netlify (it sends the full security headers); send GitHub Pages visitors there. */
+if(location.hostname.endsWith('.github.io')){document.documentElement.style.display='none';location.replace('https://animated-liger-a628b3.netlify.app/'+location.search+location.hash)}</script>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#141517">
 <meta name="mobile-web-app-capable" content="yes">

@@ -1,6 +1,9 @@
 PROJECT BUDDY – INSTALL AS AN APP
 =========================
 
+LIVE APP: https://animated-liger-a628b3.netlify.app
+(The old GitHub Pages address now forwards here.)
+
 1) PUT IT ONLINE (free, 1 minute, one time)
    - Unzip this folder on a computer.
    - Go to https://app.netlify.com/drop and drag the WHOLE "project-buddy-app" folder onto the page.
