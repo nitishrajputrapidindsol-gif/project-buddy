@@ -728,7 +728,8 @@ function secLog(e){try{const l=JSON.parse(localStorage.getItem('tufee.seclog')||
 function queueWrite(k,again){const key=vkey,j=MEM[k];wchain=wchain.then(async()=>{try{localStorage.setItem('tufee.enc.'+k,await encStr(key,j))}catch(e){storeErr=errKind(e);
  if(storeErr==='full'&&k==='tufee.convs'&&!again){const d=trimConvs(1)||trimConvs(2);if(d){MEM[k]=JSON.stringify(slimConvs());renderList();holdNote('Storage was full, so I '+d+'.');queueWrite(k,true);return}}
  saveFail(k==='tufee.convs'?'this chat':k==='tufee.meetings'?'the meeting':'your settings')}})}
-function encWrite(k){clearTimeout(PEND[k]);PEND[k]=setTimeout(()=>{delete PEND[k];queueWrite(k)},150)}
+let rekeying=false;
+function encWrite(k){clearTimeout(PEND[k]);PEND[k]=setTimeout(()=>{delete PEND[k];if(rekeying){encWrite(k);return}queueWrite(k)},150)}
 async function flushVault(){for(const k of Object.keys(PEND)){clearTimeout(PEND[k]);delete PEND[k];queueWrite(k)}await wchain}
 function lsGet(k,d){try{if(LI&&ENC.includes(k)){const v=MEM[k];return v?JSON.parse(v):d}const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
 let storeErr=null,lastWarn={},noteHold=0;
@@ -750,9 +751,12 @@ async function enableLock(pin){const salt=newSalt(),key=await deriveKey(pin,salt
  LI={v:1,salt,iter:PBK,check:await encStr(key,'tufee-ok'),num:/^\d+$/.test(pin),fails:0,until:0,auto:5,hide:true,wipe:false};vkey=key;saveLI();
  for(const k of ENC)localStorage.removeItem(k);try{sessionStorage.removeItem('tufee.draft')}catch(e){}secLog('App lock turned on. Your data is now encrypted.')}
 async function checkPin(pin){try{const key=await deriveKey(pin,LI.salt,LI.iter);return await decStr(key,LI.check)==='tufee-ok'?key:null}catch(e){return null}}
-async function changePin(oldPin,newPin){if(!await checkPin(oldPin))return false;await flushVault();const salt=newSalt(),key=await deriveKey(newPin,salt,PBK);
- for(const k of ENC)if(MEM[k]!=null)localStorage.setItem('tufee.enc.'+k,await encStr(key,MEM[k]));
- Object.assign(LI,{salt,iter:PBK,check:await encStr(key,'tufee-ok'),num:/^\d+$/.test(newPin)});vkey=key;saveLI();secLog('PIN changed.');return true}
+async function changePin(oldPin,newPin){if(!await checkPin(oldPin))return false;
+ // Saves made while the new key is being derived wait (rekeying) and are written with the new key afterwards.
+ rekeying=true;try{await flushVault();const salt=newSalt(),key=await deriveKey(newPin,salt,PBK);
+  for(const k of ENC)if(MEM[k]!=null)localStorage.setItem('tufee.enc.'+k,await encStr(key,MEM[k]));
+  Object.assign(LI,{salt,iter:PBK,check:await encStr(key,'tufee-ok'),num:/^\d+$/.test(newPin)});vkey=key;saveLI()}finally{rekeying=false}
+ for(const k of ENC)if(MEM[k]!=null)encWrite(k);secLog('PIN changed.');return true}
 async function removeLock(pin){if(!await checkPin(pin))return false;await flushVault();
  for(const k of ENC){if(MEM[k]!=null)localStorage.setItem(k,MEM[k]);localStorage.removeItem('tufee.enc.'+k)}
  localStorage.removeItem('tufee.lock');LI=null;vkey=null;secLog('App lock turned off. Data is no longer encrypted.');return true}
@@ -995,15 +999,18 @@ function systemPrompt(){
 function userText(m){
  let t='';
  if(m.skillInst)t+=`[Skill: ${m.skill}] ${m.skillInst}\n\n`;
- for(const f of m.files||[]){if(f.kind==='text')t+=`<file name="${f.name}">\n${f.text}\n</file>\n\n`;else if(!m.img)t+=`(The user shared a photo "${f.name}" earlier; it is no longer available.)\n\n`}
+ for(const f of m.files||[]){if(f.kind==='text')t+=`<file name="${String(f.name).replace(/["<>]/g,'')}">\n${String(f.text).replace(/<(\/?)file/gi,'‹$1file')}\n</file>\n\n`;else if(!m.img)t+=`(The user shared a photo "${f.name}" earlier; it is no longer available.)\n\n`}
  return t+(m.c||(m.files&&m.files.length?'Please look at this.':''));
 }
 function histMsgs(fmt){
  const hist=cur.msgs.filter(m=>m.r==='u'||m.c&&!m.err).slice(-40);
- const out=hist.map(m=>{
+ let lastImg=-1;hist.forEach((m,i)=>{if(m.r==='u'&&m.img)lastImg=i});
+ const out=hist.map((m,i)=>{
   if(m.r!=='u')return {role:'assistant',content:m.c};
   const t=userText(m);
+  // Resend only the newest photo; older ones would multiply request size and cost.
   if(!m.img)return {role:'user',content:t};
+  if(i!==lastImg)return {role:'user',content:t+'\n\n(The user shared a photo with this message earlier; it is not re-sent.)'};
   const [head,data]=m.img.split(',');const mt=head.slice(5,head.indexOf(';'));
   return fmt==='anthropic'?{role:'user',content:[{type:'image',source:{type:'base64',media_type:mt,data}},{type:'text',text:t}]}
    :{role:'user',content:[{type:'text',text:t},{type:'image_url',image_url:{url:m.img}}]};
@@ -1026,10 +1033,13 @@ const MAXROUNDS=6;
 // Busy/overloaded servers (e.g. Gemini "high demand" 503): wait and retry; for Gemini, switch to another model after one retry.
 const BUSY=new Set([500,502,503,504,529]);
 async function fetchBusy(url,init,bodyFor,signal){
- let model=modelOf();const alts=S.prov==='gemini'?(PROVIDERS.gemini.models||[]).filter(m=>m!==model):[];
+ const first=modelOf();let model=first,busyRes=null;const alts=S.prov==='gemini'?(PROVIDERS.gemini.models||[]).filter(m=>m!==first):[];
  for(let a=0;;a++){
   const res=await fetch(url,{...init,signal,body:JSON.stringify(bodyFor(model))});
-  if(res.ok||!BUSY.has(res.status)||a>=3)return res;
+  if(res.ok)return res;
+  // A fallback model the key can't use (404/403/429) must not hide the real "busy" error.
+  if(!BUSY.has(res.status))return model!==first&&busyRes?busyRes:res;
+  busyRes=res;if(a>=3)return res;
   if(a>=1&&alts.length)model=alts.shift();
   await new Promise((ok,no)=>{const t=setTimeout(ok,[1500,3000,5000][a]);if(signal)signal.addEventListener('abort',()=>{clearTimeout(t);no(new DOMException('Aborted','AbortError'))},{once:true})});
  }
@@ -1112,6 +1122,8 @@ async function ask(){
  if(!cur||!ready())return;
  const fmt=S.prov==='anthropic'?'anthropic':'openai';
  const msgs=histMsgs(fmt);if(!msgs.length)return;
+ // Files stay in the history for later turns, so the guard must stay on while any flagged file is still sent.
+ taint=null;for(const x of cur.msgs.slice(-40))for(const f of x.files||[])if(f.text&&INJ.test(f.text))taint=f.name;
  const a={r:'a',c:'',used:[]};cur.msgs.push(a);renderLog();setBusy(true);
  const node=()=>$('col').lastElementChild;
  if(talk.on&&talk.client)a.client=true;
@@ -1252,7 +1264,7 @@ $('rqList').addEventListener('click',e=>{const b=e.target.closest('[data-rq]');i
 // ---------- meetings ----------
 const meet={m:null,state:'setup',rec:null,mr:null,stream:null,chunks:[],audio:null,activeMs:0,since:0,tick:null,tab:'mom',ctrl:null,
  list(){return lsGet('tufee.meetings',[])},
- save(){if(!this.m)return;const all=this.list().filter(x=>x.id!==this.m.id);all.unshift(this.m);if(!lsSet('tufee.meetings',all.slice(0,60)))$('mWarn').textContent='Storage is full: delete old meetings.'},
+ save(){if(!this.m)return;const all=this.list().filter(x=>x.id!==this.m.id);all.unshift(this.m);if(!lsSet('tufee.meetings',all.slice(0,60)))saveFail('the meeting')},
  elapsed(){return Math.floor((this.activeMs+(this.since?Date.now()-this.since:0))/1000)},
  ts(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')},
  openNew(){if(talk.on)talk.close();this.m={id:uid(),title:'',people:'',start:Date.now(),dur:0,segs:[],mom:''};this.audio=null;this.state='setup';$('mTitle').value='';$('mPeople').value='';$('mLang').value=S.listen||'';$('mWarn').textContent=SR?'':'Live transcription needs Chrome or Edge. Audio recording still works.';this.paint();$('meet').hidden=false;$('mTitle').focus();if($('mtd').open)$('mtd').close();$('app').classList.remove('open')},
@@ -1260,7 +1272,7 @@ const meet={m:null,state:'setup',rec:null,mr:null,stream:null,chunks:[],audio:nu
  close(){if(this.state==='live'||this.state==='paused'){if(!confirmLeave())return;this.stop()}if(this.ctrl)this.ctrl.abort();$('meet').hidden=true},
  async start(){const m=this.m;m.title=$('mTitle').value.trim()||'Meeting '+new Date().toLocaleDateString();m.people=$('mPeople').value.trim();m.lang=$('mLang').value;m.start=Date.now();$('mTitle').value=m.title;
   if($('mAudio').checked){try{this.stream=await navigator.mediaDevices.getUserMedia({audio:true});this.chunks=[];const opt={audioBitsPerSecond:32000};const mt=['audio/webm;codecs=opus','audio/webm','audio/mp4'].find(x=>window.MediaRecorder&&MediaRecorder.isTypeSupported(x));if(mt)opt.mimeType=mt;
-   this.mr=new MediaRecorder(this.stream,opt);this.mr.ondataavailable=e=>{if(e.data.size)this.chunks.push(e.data)};this.mr.start(1000)}catch(e){$('mWarn').textContent='Could not use the microphone for audio: '+(e.message||e.name)+'. Transcribing only.'}}
+   this.mr=new MediaRecorder(this.stream,opt);this.mr.ondataavailable=e=>{if(e.data.size)this.chunks.push(e.data)};this.mr.start(1000)}catch(e){if(this.stream){this.stream.getTracks().forEach(x=>x.stop());this.stream=null}this.mr=null;$('mWarn').textContent='Could not use the microphone for audio: '+(e.message||e.name)+'. Transcribing only.'}}
   this.activeMs=0;this.since=Date.now();this.state='live';this.listen();this.tick=setInterval(()=>this.paintTimer(),1000);this.paint()},
  listen(){if(!SR||this.state!=='live')return;const r=new SR();this.rec=r;r.lang=this.m.lang||navigator.language||'en-US';r.continuous=true;r.interimResults=true;
   r.onresult=ev=>{let part='';for(let i=ev.resultIndex;i<ev.results.length;i++){const x=ev.results[i][0].transcript.trim();if(ev.results[i].isFinal){if(x){this.m.segs.push({t:this.elapsed(),text:x});this.addSeg(this.m.segs[this.m.segs.length-1]);this.save()}}else part+=x+' '}$('mInterim').textContent=part.trim()};
@@ -1361,7 +1373,7 @@ function appAction(a){const app=a.app,x=APPS[app];if(!x)return null;const txt=St
   case 'phone':if(!ph)return null;url='tel:+'+ph;label='Call +'+ph;break;
   case 'gmail':url=`https://mail.google.com/mail/?view=cm&fs=1&to=${enc(to)}&su=${enc(sub)}&body=${enc(txt)}`;label='Write in Gmail';break;
   case 'outlook_mail':url=`https://outlook.office.com/mail/deeplink/compose?to=${enc(to)}&subject=${enc(sub)}&body=${enc(txt)}`;label='Write in Outlook';break;
-  case 'email':url=`mailto:${to}?subject=${enc(sub)}&body=${enc(txt)}`;label='Open email app';break;
+  case 'email':{const mails=to.split(/[,;\s]+/).filter(x=>/^[^\s@?&=,;:\/]+@[^\s@?&=,;:\/]+\.[^\s@?&=,;:\/]+$/.test(x));url=`mailto:${mails.map(enc).join(',')}?subject=${enc(sub)}&body=${enc(txt)}`;label='Open email app'+(mails.length?' ('+mails.join(', ')+')':'');break}
   case 'google_calendar':if(!st)return null;url=`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${enc(sub||'Meeting')}&dates=${gstamp(st)}/${gstamp(en)}&ctz=${enc(tz)}&details=${enc(txt)}&location=${enc(a.location||'')}`;label='Add to Google Calendar';break;
   case 'outlook_calendar':if(!st)return null;url=`https://outlook.office.com/calendar/0/deeplink/compose?subject=${enc(sub||'Meeting')}&startdt=${enc(lstamp(st))}&enddt=${enc(lstamp(en))}&body=${enc(txt)}&location=${enc(a.location||'')}`;label='Add to Outlook calendar';break;
   case 'telegram':url=`https://t.me/share/url?url=${enc(' ')}&text=${enc(txt)}`;label='Share on Telegram';break;
@@ -1462,7 +1474,7 @@ let learning=false;
 function paintTrBadge(){const n=S.train.fresh||0;$('trN').hidden=!n;$('trN').textContent=n}
 function afterReply(c){if(!c||!S.train.auto)return;c.sinceLearn=(c.sinceLearn||0)+1;if(c.sinceLearn>=4)learnFrom([c])}
 function maybeLearn(c){if(c&&S.train.auto&&(c.sinceLearn||0)>=1&&!busy)learnFrom([c])}
-async function learnFrom(list,manual){if(learning||!ready())return 0;const chats=list.filter(c=>c&&c.msgs&&c.msgs.some(m=>m.r==='u')&&!/^Client: /.test(c.title||''));if(!chats.length)return 0;
+async function learnFrom(list,manual){if(learning||!ready())return 0;const chats=list.filter(c=>c&&c.msgs&&c.msgs.some(m=>m.r==='u')&&!/^Client: /.test(c.title||'')&&!c.msgs.some(m=>(m.files||[]).some(f=>f.text&&INJ.test(f.text))));if(!chats.length)return 0;
  learning=true;chats.forEach(c=>c.sinceLearn=0);
  const conv=chats.map(c=>c.msgs.filter(m=>m.c&&!m.client).slice(-16).map(m=>(m.r==='u'?'User':(S.name||'Project Buddy'))+(m.fb==='up'?' [user liked this]':m.fb==='down'?' [user disliked this'+(m.fbWhy?': '+m.fbWhy:'')+']':'')+': '+(m.r==='u'?(m.c||''):m.c).slice(0,1200)).join('\n')).join('\n---\n');
  const prompt=`You are reviewing conversations between the user and you (${S.name||'Project Buddy'}) to learn and improve. Already known facts:\n${S.memory.map(x=>'- '+x).join('\n')||'(none)'}\nAlready known preferences:\n${S.style.map(x=>'- '+x).join('\n')||'(none)'}\n\nConversation(s):\n${conv}\n\nReturn ONLY a JSON object: {"facts":[...],"preferences":[...]}.
@@ -1472,7 +1484,7 @@ Max 4 each. Skip anything temporary, already known, or sensitive (health, money 
  const sig=new AbortController();let got=0;
  try{const r=await(S.prov==='anthropic'?runAnthropic:runOpenAI)([{role:'user',content:prompt}],sig.signal,{text(){},tool(){}},false);
   const j=JSON.parse((r.text.match(/\{[\s\S]*\}/)||['{}'])[0]);
-  const add=(arr,list)=>{for(const x of (Array.isArray(arr)?arr:[]).slice(0,4)){const s=String(x).trim().slice(0,240);if(s&&!list.some(y=>y.toLowerCase()===s.toLowerCase())){list.push(s);got++}}};
+  const add=(arr,list)=>{for(const x of (Array.isArray(arr)?arr:[]).slice(0,4)){const s=String(x).trim().slice(0,240);if(INJ.test(s)||leaks(s)||sensitive(s)){secLog('Did not learn a suspicious item from a chat.');continue}if(s&&!list.some(y=>y.toLowerCase()===s.toLowerCase())){list.push(s);got++}}};
   add(j.facts,S.memory);add(j.preferences,S.style);S.memory=S.memory.slice(-80);S.style=S.style.slice(-50);
   S.train.chats=(S.train.chats||0)+chats.length;if(got){S.train.fresh=(S.train.fresh||0)+got;$('note').textContent=`✨ ${S.name||'Project Buddy'} learned ${got} new thing${got>1?'s':''} from your chat. See "Training and emotions".`}
   saveSettings();paintTrBadge();if($('trd').open)paintTraining()}
@@ -1536,7 +1548,7 @@ Use empty arrays when there is nothing real to improve. Do not invent problems.`
  try{const r=await(S.prov==='anthropic'?runAnthropic:runOpenAI)([{role:'user',content:prompt}],new AbortController().signal,{text(){},tool(){}},false);
   const j=JSON.parse((r.text.match(/\{[\s\S]*\}/)||['{}'])[0]);
   const log={id:uid(),t:Date.now(),summary:String(j.summary||'').slice(0,200),notes:[],skills:[],skillNames:[],changed:[]};
-  for(const x of (Array.isArray(j.lessons)?j.lessons:[]).slice(0,4)){const s=String(x).trim().slice(0,240);if(s&&!S.selfNotes.some(y=>y.toLowerCase()===s.toLowerCase())){S.selfNotes.push(s);log.notes.push(s)}}
+  for(const x of (Array.isArray(j.lessons)?j.lessons:[]).slice(0,4)){const s=String(x).trim().slice(0,240);if(INJ.test(s)||leaks(s)||sensitive(s)){secLog('Did not learn a suspicious item from a chat.');continue}if(s&&!S.selfNotes.some(y=>y.toLowerCase()===s.toLowerCase())){S.selfNotes.push(s);log.notes.push(s)}}
   const names=new Set([...SKILLS,...S.mySkills].map(s=>s.n.toLowerCase()));
   for(const k of (Array.isArray(j.new_skills)?j.new_skills:[]).slice(0,2)){const n=String(k.name||'').trim().slice(0,40),i=String(k.instructions||'').trim().slice(0,1500);if(n&&i&&!names.has(n.toLowerCase())){const sk={k:'m:'+uid(),n,d:('Self-made: '+String(k.description||i)).slice(0,70),i,auto:true};S.mySkills.unshift(sk);log.skills.push(sk.k);log.skillNames.push(n);names.add(n.toLowerCase())}}
   for(const k of (Array.isArray(j.improved_skills)?j.improved_skills:[]).slice(0,2)){const s=S.mySkills.find(x=>x.n.toLowerCase()===String(k.name||'').toLowerCase());const i=String(k.instructions||'').trim().slice(0,1500);if(s&&i&&i!==s.i){log.changed.push({k:s.k,n:s.n,old:s.i,oldD:s.d});s.i=i}}
@@ -1749,9 +1761,11 @@ $('lkForm').addEventListener('submit',async e=>{e.preventDefault();if(!LI||Date.
   if(LI.wipe&&LI.fails>=10){saveLI();eraseAll();return}
   if(LI.fails>=5)LI.until=Date.now()+Math.min(3600e3,30e3*2**(LI.fails-5));saveLI();
   paintLockMsg('Wrong PIN.'+(LI.wipe?` ${10-LI.fails} tries left before everything is erased.`:''));$('lkPin').focus();return}
- vkey=key;for(const k of ENC){const b=localStorage.getItem('tufee.enc.'+k);if(b)try{MEM[k]=await decStr(key,b)}catch(x){}}
+ vkey=key;const unread=[];for(const k of ENC){const b=localStorage.getItem('tufee.enc.'+k);if(b)try{MEM[k]=await decStr(key,b)}catch(x){
+  // Keep the unreadable copy instead of letting the next save overwrite it.
+  try{localStorage.setItem('tufee.bad.'+k+'.'+Date.now(),b)}catch(y){}unread.push(k==='tufee.convs'?'chats':k==='tufee.meetings'?'meetings':'settings');secLog('Could not decrypt your '+unread[unread.length-1]+'; a backup copy was kept.')}}
  const missed=LI.fails||0;LI.fails=0;LI.until=0;LI.last=Date.now();saveLI();secLog('Unlocked.');
- setInert(false);$('lock').hidden=true;boot();if(missed)$('note').textContent=`⚠ ${missed} wrong PIN attempt${missed>1?'s':''} before you unlocked. If that wasn't you, change your PIN in Security.`});
+ setInert(false);$('lock').hidden=true;boot();if(unread.length)holdNote('⚠ Some of your '+unread.join(' and ')+' could not be decrypted. A backup copy was kept on this device.');else if(missed)$('note').textContent=`⚠ ${missed} wrong PIN attempt${missed>1?'s':''} before you unlocked. If that wasn't you, change your PIN in Security.`});
 $('lkForgot').onclick=()=>{if(prompt("Forgot your PIN? The only way back in is to erase all of Project Buddy's data on this device and start fresh. Type ERASE to confirm.")==='ERASE')eraseAll()};
 let lastAct=Date.now(),hidAt=0;['pointerdown','keydown','touchstart'].forEach(ty=>addEventListener(ty,()=>{lastAct=Date.now()},{passive:true,capture:true}));
 const busyNow=()=>talk.on||busy||!!(meet.mr&&meet.mr.state!=='inactive');
