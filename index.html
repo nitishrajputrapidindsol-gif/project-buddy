@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#4f46e5">
+  <title>Project Buddy</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <img src="icon.svg" alt="" width="28" height="28">
+        <span>Project Buddy</span>
+      </div>
+      <button class="btn btn-primary btn-block" id="newProjectBtn">+ New project</button>
+      <nav>
+        <ul class="project-list" id="projectList"></ul>
+      </nav>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menuBtn" aria-label="Show projects">☰</button>
+        <div class="topbar-title">
+          <h1 id="projectTitle">Project Buddy</h1>
+          <p class="muted" id="projectMeta"></p>
+        </div>
+        <div class="topbar-actions" id="projectActions" hidden>
+          <button class="btn" id="editProjectBtn">Edit</button>
+          <button class="btn btn-danger-ghost" id="deleteProjectBtn">Delete</button>
+        </div>
+      </header>
+
+      <section id="emptyState" class="empty" hidden>
+        <h2>No projects yet</h2>
+        <p class="muted">Create a project, then add tasks with due dates and priorities.</p>
+        <button class="btn btn-primary" id="emptyNewProjectBtn">+ Create your first project</button>
+      </section>
+
+      <section id="projectView" hidden>
+        <div class="progress-card">
+          <div class="progress-head">
+            <span><strong id="progressPct">0%</strong> complete</span>
+            <span class="muted" id="progressCount"></span>
+          </div>
+          <div class="progress"><div class="progress-bar" id="progressBar"></div></div>
+        </div>
+
+        <form class="add-task" id="addTaskForm" autocomplete="off">
+          <input type="text" id="taskTitle" placeholder="Add a task…" required maxlength="200">
+          <input type="date" id="taskDue" aria-label="Due date">
+          <select id="taskPriority" aria-label="Priority">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Add</button>
+        </form>
+
+        <div class="toolbar">
+          <div class="filters" role="tablist" id="filters">
+            <button class="chip active" data-filter="all">All</button>
+            <button class="chip" data-filter="todo">To do</button>
+            <button class="chip" data-filter="doing">In progress</button>
+            <button class="chip" data-filter="done">Done</button>
+          </div>
+          <input type="search" id="search" placeholder="Search tasks" aria-label="Search tasks">
+        </div>
+
+        <ul class="task-list" id="taskList"></ul>
+        <p class="muted center" id="noTasks" hidden>No tasks here.</p>
+      </section>
+    </main>
+  </div>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="projectDialog">
+    <form method="dialog" id="projectForm">
+      <h2 id="projectDialogTitle">New project</h2>
+      <label>Name
+        <input type="text" id="projectName" required maxlength="80">
+      </label>
+      <label>Description
+        <textarea id="projectDesc" rows="3" maxlength="500"></textarea>
+      </label>
+      <label>Deadline
+        <input type="date" id="projectDeadline">
+      </label>
+      <label>Colour
+        <div class="swatches" id="swatches"></div>
+      </label>
+      <div class="dialog-actions">
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn btn-primary" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="taskDialog">
+    <form method="dialog" id="taskForm">
+      <h2>Edit task</h2>
+      <label>Title
+        <input type="text" id="editTaskTitle" required maxlength="200">
+      </label>
+      <label>Notes
+        <textarea id="editTaskNotes" rows="3" maxlength="2000"></textarea>
+      </label>
+      <div class="row">
+        <label>Status
+          <select id="editTaskStatus">
+            <option value="todo">To do</option>
+            <option value="doing">In progress</option>
+            <option value="done">Done</option>
+          </select>
+        </label>
+        <label>Priority
+          <select id="editTaskPriority">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+        </label>
+      </div>
+      <label>Due date
+        <input type="date" id="editTaskDue">
+      </label>
+      <div class="dialog-actions">
+        <button class="btn btn-danger-ghost" value="delete" formnovalidate>Delete</button>
+        <span class="spacer"></span>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn btn-primary" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
