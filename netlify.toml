@@ -1,0 +1,5 @@
+# Netlify deploys only the installable app folder; its security headers come from project-buddy-app/_headers.
+[build]
+  base = "project-buddy-app"
+  publish = "."
+  command = ""
